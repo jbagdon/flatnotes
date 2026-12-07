@@ -3,7 +3,7 @@
   <ConfirmModal
     v-model="isDeleteModalVisible"
     title="Confirm Deletion"
-    :message="`Are you sure you want to delete the note '${note.title}'?`"
+    :message="`Are you sure you want to delete the note '${noteName}'?`"
     confirmButtonText="Delete"
     confirmButtonStyle="danger"
     @confirm="deleteConfirmedHandler"
@@ -43,7 +43,7 @@
     <div class="flex flex-col-reverse md:flex-row md:items-baseline">
       <!-- Title -->
       <div class="grow truncate text-3xl leading-[1.6em]">
-        <span v-show="!editMode" :title="note.title">{{ note.title }}</span>
+        <span v-show="!editMode" :title="noteName">{{ noteName }}</span>
         <input
           v-show="editMode"
           v-model.trim="newTitle"
@@ -123,8 +123,15 @@ import { mdiNoteOffOutline } from "@mdi/js";
 import { mdilContentSave, mdilDelete } from "@mdi/light-js";
 import Mousetrap from "mousetrap";
 import { useToast } from "primevue/usetoast";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import { useRoute, useRouter } from "vue-router";
 
 import {
   apiErrorHandler,
@@ -135,6 +142,7 @@ import {
   updateNote,
 } from "../api.js";
 import { Note } from "../classes.js";
+import { clearStoredDraft, getStoredDraft, storeDraft } from "../drafts.js";
 import ConfirmModal from "../components/ConfirmModal.vue";
 import CustomButton from "../components/CustomButton.vue";
 import LoadingIndicator from "../components/LoadingIndicator.vue";
@@ -163,7 +171,24 @@ const isNewNote = computed(() => !props.title);
 const loadingIndicator = ref();
 const note = ref({});
 const reservedFilenameCharacters = /[<>:"/\\|?*]/;
+const route = useRoute();
 const router = useRouter();
+// The note's name without its folder path. The full title is still used for
+// routing, drafts and API calls.
+const noteName = computed(() => {
+  const title = note.value.title || "";
+  return title.slice(title.lastIndexOf("/") + 1);
+});
+const noteFolder = computed(() => {
+  if (isNewNote.value) {
+    return typeof route.query.folder === "string"
+      ? route.query.folder.replace(/\/+$/, "")
+      : "";
+  }
+  const title = note.value.title || "";
+  const index = title.lastIndexOf("/");
+  return index === -1 ? "" : title.slice(0, index);
+});
 const newTitle = ref();
 const toast = useToast();
 const toastEditor = ref();
@@ -174,6 +199,11 @@ function init() {
   if (props.title && props.title == note.value.title) {
     return;
   }
+
+  // Navigating to another note must not leave the editor attached to the
+  // previous note; the draft watcher keeps any unsaved content.
+  editMode.value = false;
+  unsavedChanges.value = false;
 
   loadingIndicator.value.setLoading();
   if (props.title) {
@@ -191,6 +221,8 @@ function init() {
         }
       });
   } else {
+    // A folder can be passed when creating a note from the sidebar; it is
+    // added back when the note is saved.
     newTitle.value = "";
     note.value = new Note();
     // Set the editMode to false to close any existing editors.
@@ -223,7 +255,13 @@ function editHandler() {
 }
 
 function setEditMode() {
-  newTitle.value = note.value.title;
+  // Existing notes edit only their name; the folder stays part of the full
+  // title. A new note keeps whatever name has already been typed.
+  if (note.value.title) {
+    newTitle.value = noteName.value;
+  } else if (typeof newTitle.value !== "string") {
+    newTitle.value = "";
+  }
   unsavedChanges.value = false;
   editMode.value = true;
 }
@@ -241,6 +279,7 @@ function deleteHandler() {
 function deleteConfirmedHandler() {
   deleteNote(note.value.title)
     .then(() => {
+      clearStoredDraft(note.value.title);
       toast.add(getToastOptions("Note deleted ✓", "Success", "success"));
       router.push({ name: "home" });
     })
@@ -254,8 +293,10 @@ function saveHandler(close = false) {
   // Save Default Editor Mode
   saveDefaultEditorMode();
 
+  const title = newTitle.value.trim();
+
   // Empty Title Validation
-  if (!newTitle.value) {
+  if (!title) {
     toast.add(
       getToastOptions("Cannot save note without a title.", "Invalid", "error"),
     );
@@ -263,17 +304,20 @@ function saveHandler(close = false) {
   }
 
   // Invalid Character Validation
-  if (reservedFilenameCharacters.test(newTitle.value)) {
+  if (isInvalidTitle(title)) {
     badFilenameToast("Title");
     return;
   }
 
   // Save Note
+  const fullTitle = noteFolder.value
+    ? `${noteFolder.value}/${title}`
+    : title;
   let newContent = toastEditor.value.getMarkdown();
   if (isNewNote.value) {
-    saveNew(newTitle.value, newContent, close);
+    saveNew(fullTitle, newContent, close);
   } else {
-    saveExisting(newTitle.value, newContent, close);
+    saveExisting(fullTitle, newContent, close);
   }
 }
 
@@ -376,8 +420,8 @@ function addImageBlobHook(file, callback) {
 function postAttachment(file) {
   // Invalid Character Validation
   if (reservedFilenameCharacters.test(file.name)) {
-    badFilenameToast("Title");
-    return;
+    badFilenameToast("Attachment");
+    return Promise.resolve();
   }
 
   // Uploading Toast
@@ -442,25 +486,17 @@ function contentChangedHandler() {
 // Drafts
 function saveDraft() {
   const content = toastEditor.value.getMarkdown();
-  const userHasPersistedToken = isCurrentTokenStored();
   if (content) {
-    if (userHasPersistedToken) {
-      localStorage.setItem(note.value.title, content);
-    } else {
-      sessionStorage.setItem(note.value.title, content);
-    }
+    storeDraft(note.value.title, content, isCurrentTokenStored());
   }
 }
 
 function clearDraft() {
-  localStorage.removeItem(note.value.title);
-  sessionStorage.removeItem(note.value.title);
+  clearStoredDraft(note.value.title);
 }
 
 function loadDraft() {
-  const localDraft = localStorage.getItem(note.value.title);
-  const sessionDraft = sessionStorage.getItem(note.value.title);
-  return localDraft || sessionDraft;
+  return getStoredDraft(note.value.title);
 }
 
 // Keyboard Shortcuts
@@ -490,6 +526,14 @@ function entityTooLargeToast(entityName) {
       "Failure",
       "error",
     ),
+  );
+}
+
+function isInvalidTitle(title) {
+  return (
+    reservedFilenameCharacters.test(title) ||
+    title === "." ||
+    title === ".."
   );
 }
 
@@ -526,12 +570,33 @@ function loadDefaultEditorMode() {
   return defaultWysiwygMode || "markdown";
 }
 
+function buildFullTitle() {
+  const title = newTitle.value.trim();
+  if (!title) {
+    return title;
+  }
+  return noteFolder.value ? `${noteFolder.value}/${title}` : title;
+}
+
 function isContentChanged() {
   return (
-    newTitle.value != note.value.title ||
+    buildFullTitle() != note.value.title ||
     toastEditor.value.getMarkdown() != note.value.content
   );
 }
+
+watch(
+  [unsavedChanges, editMode],
+  () => {
+    globalStore.dirtyNoteTitle =
+      editMode.value && unsavedChanges.value
+        ? note.value.title || ""
+        : "";
+  },
+);
+onBeforeUnmount(() => {
+  globalStore.dirtyNoteTitle = "";
+});
 
 watch(() => props.title, init);
 onMounted(init);

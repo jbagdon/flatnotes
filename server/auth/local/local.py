@@ -1,3 +1,4 @@
+import os
 import secrets
 from base64 import b32encode
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from qrcode import QRCode
 
 from global_config import AuthType, GlobalConfig
 from helpers import get_env
+from logger import logger
 
 from ..base import BaseAuth
 from ..models import Login, Token
@@ -38,6 +40,7 @@ class LocalAuth(BaseAuth):
             self.totp_key = b32encode(self.totp_key.encode("utf-8"))
             self.totp = TOTP(self.totp_key)
             self.last_used_totp = None
+            self._totp_state_path = self._get_totp_state_path()
             self._display_totp_enrolment()
 
     def login(self, data: Login) -> Token:
@@ -59,15 +62,15 @@ class LocalAuth(BaseAuth):
         if not (
             username_correct
             and password_correct
-            # Prevent TOTP from being reused
+            # Prevent TOTP from being reused, including after a restart
             and (
                 self.is_totp_enabled is False
-                or current_totp != self.last_used_totp
+                or current_totp != self._get_last_used_totp()
             )
         ):
             raise ValueError("Incorrect login credentials.")
         if self.is_totp_enabled:
-            self.last_used_totp = current_totp
+            self._set_last_used_totp(current_totp)
 
         # Create Token
         access_token = self._create_access_token(data={"sub": self.username})
@@ -109,6 +112,37 @@ class LocalAuth(BaseAuth):
             to_encode, self.secret_key, algorithm=self.JWT_ALGORITHM
         )
         return encoded_jwt
+
+    def _get_totp_state_path(self) -> str | None:
+        """Return the path used to remember the last accepted TOTP code, or
+        None when it cannot be persisted (in which case only this process
+        remembers it)."""
+        storage_path = get_env("FLATNOTES_PATH")
+        if not storage_path:
+            return None
+        return os.path.join(storage_path, ".flatnotes", "last_totp")
+
+    def _get_last_used_totp(self) -> str | None:
+        if self._totp_state_path is None:
+            return self.last_used_totp
+        try:
+            with open(self._totp_state_path, "r", encoding="utf-8") as f:
+                return f.read().strip() or None
+        except OSError:
+            return self.last_used_totp
+
+    def _set_last_used_totp(self, code: str) -> None:
+        self.last_used_totp = code
+        if self._totp_state_path is None:
+            return
+        try:
+            os.makedirs(os.path.dirname(self._totp_state_path), exist_ok=True)
+            temp_path = self._totp_state_path + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as f:
+                f.write(code)
+            os.replace(temp_path, self._totp_state_path)
+        except OSError as error:
+            logger.warning(f"Could not save the last used TOTP code: {error}")
 
     def _display_totp_enrolment(self):
         # Fix for #237. Remove padding as per spec:

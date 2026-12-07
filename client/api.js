@@ -102,9 +102,18 @@ export async function createNote(title, content) {
   }
 }
 
+// Note titles can contain '/' to place a note in a folder. Encode each
+// segment separately so the slashes stay part of the API path.
+function encodeNoteTitle(title) {
+  return String(title)
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
 export async function getNote(title) {
   try {
-    const response = await api.get(`api/notes/${encodeURIComponent(title)}`);
+    const response = await api.get(`api/notes/${encodeNoteTitle(title)}`);
     return new Note(response.data);
   } catch (response) {
     return Promise.reject(response);
@@ -113,10 +122,13 @@ export async function getNote(title) {
 
 export async function updateNote(title, newTitle, newContent) {
   try {
-    const response = await api.patch(`api/notes/${encodeURIComponent(title)}`, {
-      newTitle: newTitle,
-      newContent: newContent,
-    });
+    const response = await api.patch(
+      `api/notes/${encodeNoteTitle(title)}`,
+      {
+        newTitle: newTitle,
+        newContent: newContent,
+      },
+    );
     return new Note(response.data);
   } catch (response) {
     return Promise.reject(response);
@@ -125,7 +137,55 @@ export async function updateNote(title, newTitle, newContent) {
 
 export async function deleteNote(title) {
   try {
-    await api.delete(`api/notes/${encodeURIComponent(title)}`);
+    await api.delete(`api/notes/${encodeNoteTitle(title)}`);
+  } catch (response) {
+    return Promise.reject(response);
+  }
+}
+
+export async function getSidebar() {
+  try {
+    const response = await api.get("api/sidebar");
+    return response.data;
+  } catch (response) {
+    return Promise.reject(response);
+  }
+}
+
+export async function saveSidebarOrder(order) {
+  try {
+    await api.put("api/sidebar/order", { order: order });
+  } catch (response) {
+    return Promise.reject(response);
+  }
+}
+
+export async function createFolder(path) {
+  try {
+    const response = await api.post("api/folders", { path: path });
+    return response.data;
+  } catch (response) {
+    return Promise.reject(response);
+  }
+}
+
+export async function renameFolder(path, newPath) {
+  try {
+    const response = await api.patch(
+      `api/folders/${encodeNoteTitle(path)}`,
+      { newPath: newPath },
+    );
+    return response.data;
+  } catch (response) {
+    return Promise.reject(response);
+  }
+}
+
+export async function deleteFolder(path, recursive = false) {
+  try {
+    await api.delete(`api/folders/${encodeNoteTitle(path)}`, {
+      params: { recursive: recursive },
+    });
   } catch (response) {
     return Promise.reject(response);
   }

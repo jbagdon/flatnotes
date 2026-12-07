@@ -19,7 +19,8 @@ const router = createRouter({
       props: (route) => ({ redirect: route.query[constants.params.redirect] }),
     },
     {
-      path: "/note/:title",
+      // Allow folder paths in note titles, e.g. /note/Work/Roadmap.
+      path: "/note/:title(.*)",
       name: "note",
       component: () => import("./views/Note.vue"),
       props: true,
@@ -66,7 +67,9 @@ router.afterEach((to) => {
   let title = "flatnotes";
   if (to.name === "note") {
     if (to.params.title) {
-      title = `${to.params.title} - ${title}`;
+      // Show only the note's name, not its folder path, in the tab title.
+      const noteName = String(to.params.title).split("/").pop();
+      title = `${noteName} - ${title}`;
     } else {
       title = "New Note - " + title;
     }
