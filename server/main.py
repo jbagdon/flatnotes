@@ -1,6 +1,13 @@
-from typing import List, Literal
+from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -11,8 +18,18 @@ from auth.base import BaseAuth
 from auth.models import Login, Token
 from global_config import AuthType, GlobalConfig, GlobalConfigResponseModel
 from helpers import replace_base_href
-from notes.base import BaseNotes
-from notes.models import Note, NoteCreate, NoteUpdate, SearchResult
+from notes.base import BaseNotes, FolderNotEmptyError
+from notes.models import (
+    Folder,
+    FolderCreate,
+    FolderUpdate,
+    Note,
+    NoteCreate,
+    NoteUpdate,
+    SearchResult,
+    SidebarOrder,
+    SidebarTree,
+)
 
 global_config = GlobalConfig()
 auth: BaseAuth = global_config.load_auth()
@@ -32,7 +49,7 @@ replace_base_href("client/dist/index.html", global_config.path_prefix)
 @router.get("/login", include_in_schema=False)
 @router.get("/search", include_in_schema=False)
 @router.get("/new", include_in_schema=False)
-@router.get("/note/{title}", include_in_schema=False)
+@router.get("/note/{title:path}", include_in_schema=False)
 def root(title: str = ""):
     with open("client/dist/index.html", "r", encoding="utf-8") as f:
         html = f.read()
@@ -68,7 +85,7 @@ def auth_check() -> str:
 # region Notes
 # Get Note
 @router.get(
-    "/api/notes/{title}",
+    "/api/notes/{title:path}",
     dependencies=auth_deps,
     response_model=Note,
 )
@@ -85,7 +102,6 @@ def get_note(title: str):
 
 
 if global_config.auth_type != AuthType.READ_ONLY:
-
     # Create Note
     @router.post(
         "/api/notes",
@@ -108,7 +124,7 @@ if global_config.auth_type != AuthType.READ_ONLY:
 
     # Update Note
     @router.patch(
-        "/api/notes/{title}",
+        "/api/notes/{title:path}",
         dependencies=auth_deps,
         response_model=Note,
     )
@@ -129,7 +145,7 @@ if global_config.auth_type != AuthType.READ_ONLY:
 
     # Delete Note
     @router.delete(
-        "/api/notes/{title}",
+        "/api/notes/{title:path}",
         dependencies=auth_deps,
         response_model=None,
     )
@@ -148,6 +164,109 @@ if global_config.auth_type != AuthType.READ_ONLY:
 # endregion
 
 
+# region Sidebar
+@router.get(
+    "/api/sidebar",
+    dependencies=auth_deps,
+    response_model=SidebarTree,
+)
+def get_sidebar():
+    """Get the folder tree and the notes inside each folder."""
+    return note_storage.get_sidebar()
+
+
+if global_config.auth_type != AuthType.READ_ONLY:
+
+    @router.put(
+        "/api/sidebar/order",
+        dependencies=auth_deps,
+        response_model=None,
+    )
+    def set_sidebar_order(order: SidebarOrder):
+        """Save the display order of folders and notes."""
+        try:
+            note_storage.set_sidebar_order(order)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=api_messages.invalid_folder_path
+            )
+
+
+# endregion
+
+
+# region Folders
+if global_config.auth_type != AuthType.READ_ONLY:
+
+    @router.post(
+        "/api/folders",
+        dependencies=auth_deps,
+        response_model=Folder,
+        status_code=201,
+    )
+    def create_folder(data: FolderCreate):
+        """Create a folder, including missing parent folders."""
+        try:
+            note_storage.create_folder(data.path)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=api_messages.invalid_folder_path
+            )
+        except FileExistsError:
+            raise HTTPException(
+                status_code=409, detail=api_messages.folder_exists
+            )
+        return Folder(path=data.path)
+
+    @router.patch(
+        "/api/folders/{path:path}",
+        dependencies=auth_deps,
+        response_model=Folder,
+    )
+    def rename_folder(path: str, data: FolderUpdate):
+        """Rename or move a folder and everything inside it."""
+        try:
+            note_storage.rename_folder(path, data.new_path)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=api_messages.invalid_folder_path
+            )
+        except FileExistsError:
+            raise HTTPException(
+                status_code=409, detail=api_messages.folder_exists
+            )
+        except FileNotFoundError:
+            raise HTTPException(
+                status_code=404, detail=api_messages.folder_not_found
+            )
+        return Folder(path=data.new_path)
+
+    @router.delete(
+        "/api/folders/{path:path}",
+        dependencies=auth_deps,
+        response_model=None,
+    )
+    def delete_folder(path: str, recursive: bool = False):
+        """Delete a folder. Non-empty folders need recursive=true."""
+        try:
+            note_storage.delete_folder(path, recursive=recursive)
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail=api_messages.invalid_folder_path
+            )
+        except FolderNotEmptyError:
+            raise HTTPException(
+                status_code=409, detail=api_messages.folder_not_empty
+            )
+        except FileNotFoundError:
+            raise HTTPException(
+                status_code=404, detail=api_messages.folder_not_found
+            )
+
+
+# endregion
+
+
 # region Search
 @router.get(
     "/api/search",
@@ -158,7 +277,7 @@ def search(
     term: str,
     sort: Literal["score", "title", "lastModified"] = "score",
     order: Literal["asc", "desc"] = "desc",
-    limit: int = None,
+    limit: Optional[int] = Query(default=None, ge=0),
 ):
     """Perform a full text search on all notes."""
     if sort == "lastModified":
@@ -225,7 +344,6 @@ def get_attachment(filename: str):
 
 
 if global_config.auth_type != AuthType.READ_ONLY:
-
     # Create Attachment
     @router.post(
         "/api/attachments",

@@ -58,7 +58,12 @@ const notes = ref([]);
 const toast = useToast();
 
 function init() {
+  // Wait for the config to load before querying with its settings.
+  if (!globalStore.config.authType) {
+    return;
+  }
   if (globalStore.config.quickAccessHide) {
+    loadingIndicator.value.setLoaded();
     return;
   }
   getNotes(
@@ -82,6 +87,6 @@ function init() {
 }
 
 // Watch to allow for delayed config load.
-watch(() => globalStore.config.hideRecentlyModified, init);
+watch(() => globalStore.config, init);
 onMounted(init);
 </script>

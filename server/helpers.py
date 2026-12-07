@@ -14,8 +14,10 @@ def camel_case(snake_case_str: str) -> str:
 
 
 def is_valid_filename(value):
-    """Raise ValueError if the declared string contains any of the following
-    characters: <>:"/\\|?*"""
+    """Raise ValueError if the declared string is empty or contains any of the
+    following characters: <>:"/\\|?*"""
+    if not value or not value.strip():
+        raise ValueError("title cannot be empty")
     invalid_chars = r'<>:"/\|?*'
     if any(invalid_char in value for invalid_char in invalid_chars):
         raise ValueError(
@@ -23,6 +25,45 @@ def is_valid_filename(value):
             + invalid_chars
         )
     return value
+
+
+def _validate_path_segments(value, label):
+    """Split and validate a relative path made of '/'-separated segments.
+
+    Each segment is validated like a filename and leading/trailing whitespace
+    is removed. Empty, '.' and '..' segments are rejected so a title can never
+    escape the notes directory."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} cannot be empty")
+    normalized = []
+    for part in value.split("/"):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"{label} cannot contain empty path segments")
+        if part in (".", ".."):
+            raise ValueError(f"{label} cannot contain '.' or '..' segments")
+        if any(ord(char) < 32 for char in part):
+            raise ValueError(f"{label} cannot contain control characters")
+        is_valid_filename(part)
+        normalized.append(part)
+    return normalized
+
+
+def normalize_note_title(value):
+    """Return a note title with normalized folder segments. A title may
+    contain '/' to place the note in a folder, e.g. 'Work/Roadmap'."""
+    return "/".join(_validate_path_segments(value, "title"))
+
+
+def normalize_folder_path(value):
+    """Return a normalized folder path relative to the notes directory."""
+    parts = _validate_path_segments(value, "folder")
+    for part in parts:
+        if part.startswith("."):
+            raise ValueError("folder names cannot start with a period")
+        if part.lower().endswith(".md"):
+            raise ValueError("folder names cannot end with .md")
+    return "/".join(parts)
 
 
 def strip_whitespace(value):
